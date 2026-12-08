@@ -1,18 +1,27 @@
-// Resonanz Master - Masterizador de Audio Automatico (standalone, C++17)
+// Resonanz Master - standalone C++17 mastering application with native Windows GUI.
+#define NOMINMAX
+#include <windows.h>
+#include <windowsx.h>
+#include <commdlg.h>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <filesystem>
 #include <iostream>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <sstream>
 #include "dsp.hpp"
 #include "presets.hpp"
 
 namespace fs = std::filesystem;
 
+// The mastering chain below is intentionally unchanged from the original project.
 static void master(Audio& a, const Preset& p) {
     double sr = a.sampleRate;
     std::cout << "  Loudness original: " << measureLUFS(a) << " LUFS\n";
-    applyFilter(a, Biquad::make(Biquad::HighPass, sr, 25, 0));            // limpeza sub-grave
-    // ganho de entrada para nivel de trabalho consistente (-18 LUFS)
+    applyFilter(a, Biquad::make(Biquad::HighPass, sr, 25, 0));
     double pre = dbToLin(-18 - measureLUFS(a));
     for (auto& c : a.ch) for (auto& s : c) s = (float)(s * pre);
     applyFilter(a, Biquad::make(Biquad::LowShelf, sr, 100, p.lowShelf));
@@ -24,7 +33,6 @@ static void master(Audio& a, const Preset& p) {
     if (p.satMix > 0) saturate(a, p.satDrive, p.satMix, p.satAsym);
     if (p.reverbMix > 0) reverb(a, p.reverbMix);
     stereoWidth(a, p.width);
-    // normalizacao iterativa ate o alvo com limitador a -1 dBTP
     for (int it = 0; it < 3; ++it) {
         double g = dbToLin(p.targetLUFS - measureLUFS(a));
         for (auto& c : a.ch) for (auto& s : c) s = (float)(s * g);
@@ -33,55 +41,144 @@ static void master(Audio& a, const Preset& p) {
     std::cout << "  Loudness final:    " << measureLUFS(a) << " LUFS (teto -1 dBFS)\n";
 }
 
-static std::string lower(std::string s) { for (auto& ch : s) ch = (char)std::tolower((unsigned char)ch); return s; }
+namespace {
+constexpr UINT WM_MASTER_DONE = WM_APP + 7;
+const COLORREF BG = RGB(13, 17, 25), PANEL = RGB(22, 28, 39), PANEL2 = RGB(29, 37, 50);
+const COLORREF WHITE = RGB(237, 242, 248), MUTED = RGB(145, 158, 177), ACCENT = RGB(57, 214, 169);
+HWND gWnd{}; HFONT fTitle{}, fBody{}, fSmall{}, fButton{};
+std::wstring inputPath, outputPath, statusText = L"Pronto para masterizar";
+int selectedPreset = 0; std::atomic_bool busy{false}; bool completed = false, failed = false;
+std::mutex stateMutex;
+RECT rInput{48,184,570,242}, rOutput{48,286,570,344}, rPreset{620,184,1030,242}, rProcess{620,430,1030,494};
 
-static void usage() {
-    std::cout << "Uso: ResonanzMaster.exe <entrada.wav> [saida.wav] [--preset NOME]\n\nPresets:\n";
-    int i = 1; for (auto& p : presets()) std::cout << "  " << i++ << ". " << p.name << " - " << p.desc << "\n";
+std::wstring widen(const std::string& s) {
+    if (s.empty()) return {};
+    int n=MultiByteToWideChar(CP_UTF8,0,s.c_str(),-1,nullptr,0);
+    std::wstring w(n, L'\0'); MultiByteToWideChar(CP_UTF8,0,s.c_str(),-1,w.data(),n);
+    if (!w.empty() && w.back()==0) w.pop_back(); return w;
+}
+std::string narrow(const std::wstring& s) {
+    if (s.empty()) return {};
+    int n=WideCharToMultiByte(CP_ACP,0,s.c_str(),-1,nullptr,0,nullptr,nullptr);
+    std::string v(n,'\0'); WideCharToMultiByte(CP_ACP,0,s.c_str(),-1,v.data(),n,nullptr,nullptr);
+    if (!v.empty() && v.back()==0) v.pop_back(); return v;
+}
+void setStatus(const std::wstring& s, bool done=false, bool error=false) {
+    std::lock_guard<std::mutex> lock(stateMutex); statusText=s; completed=done; failed=error;
+    if (gWnd) InvalidateRect(gWnd,nullptr,FALSE);
+}
+void fill(HDC dc, RECT r, COLORREF c, int radius=12) {
+    HBRUSH b=CreateSolidBrush(c); HPEN p=CreatePen(PS_NULL,0,c); auto ob=SelectObject(dc,b); auto op=SelectObject(dc,p);
+    RoundRect(dc,r.left,r.top,r.right,r.bottom,radius,radius); SelectObject(dc,ob); SelectObject(dc,op); DeleteObject(b); DeleteObject(p);
+}
+void text(HDC dc, const std::wstring& s, int x,int y,HFONT font,COLORREF color) {
+    SetBkMode(dc,TRANSPARENT); SetTextColor(dc,color); auto old=SelectObject(dc,font);
+    TextOutW(dc,x,y,s.c_str(),(int)s.size()); SelectObject(dc,old);
+}
+void centered(HDC dc,const std::wstring& s,RECT r,HFONT font,COLORREF color) {
+    SetBkMode(dc,TRANSPARENT); SetTextColor(dc,color); auto old=SelectObject(dc,font);
+    DrawTextW(dc,s.c_str(),-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS); SelectObject(dc,old);
+}
+void drawWave(HDC dc, RECT r) {
+    HPEN p=CreatePen(PS_SOLID,1,RGB(39,91,91)); auto old=SelectObject(dc,p);
+    int mid=(r.top+r.bottom)/2, w=r.right-r.left;
+    for(int i=0;i<w;i+=7){ int amp=5+(int)(17.0*(0.5+0.5*std::sin(i*0.071))*((i%29)/29.0+0.25)); MoveToEx(dc,r.left+i,mid-amp,nullptr); LineTo(dc,r.left+i,mid+amp); }
+    SelectObject(dc,old); DeleteObject(p);
+}
+void paint(HWND hwnd) {
+    PAINTSTRUCT ps; HDC dc=BeginPaint(hwnd,&ps); RECT client; GetClientRect(hwnd,&client);
+    HBRUSH bg=CreateSolidBrush(BG); FillRect(dc,&client,bg); DeleteObject(bg);
+    text(dc,L"RESONANZ",48,32,fTitle,WHITE); text(dc,L"MASTER",220,38,fBody,ACCENT);
+    text(dc,L"AUDIO MASTERING SUITE",48,75,fSmall,MUTED);
+    RECT badge{884,35,1030,67}; fill(dc,badge,RGB(24,54,51),16); centered(dc,L"STANDALONE  /  WAV",badge,fSmall,ACCENT);
+    RECT hero{48,108,1030,158}; fill(dc,hero,PANEL,10);
+    text(dc,L"Masterizacao com precisao. Som com identidade.",68,124,fBody,WHITE);
+    // Input card
+    RECT c1{32,166,590,266}; fill(dc,c1,PANEL); text(dc,L"01  /  ARQUIVO DE ENTRADA",52,174,fSmall,MUTED);
+    text(dc,L"Arquivo WAV",52,204,fBody,WHITE); text(dc,L"Selecionar",480,210,fSmall,ACCENT);
+    RECT line1{52,238,570,239}; fill(dc,line1,PANEL2,1);
+    std::wstring shown=inputPath.empty()?L"Nenhum arquivo selecionado":fs::path(inputPath).filename().wstring();
+    text(dc,shown,52,246,fSmall,inputPath.empty()?MUTED:WHITE);
+    // Output card
+    RECT c2{32,278,590,374}; fill(dc,c2,PANEL); text(dc,L"02  /  DESTINO",52,286,fSmall,MUTED);
+    text(dc,L"Arquivo masterizado",52,316,fBody,WHITE); text(dc,L"Salvar como",462,322,fSmall,ACCENT);
+    RECT line2{52,350,570,351}; fill(dc,line2,PANEL2,1);
+    std::wstring outShown=outputPath.empty()?L"Mesmo diretorio do arquivo original":fs::path(outputPath).filename().wstring();
+    text(dc,outShown,52,357,fSmall,outputPath.empty()?MUTED:WHITE);
+    // Preset card
+    RECT c3{604,166,1046,374}; fill(dc,c3,PANEL); text(dc,L"03  /  CHARACTER",624,174,fSmall,MUTED);
+    text(dc,L"Preset de masterizacao",624,204,fBody,WHITE);
+    RECT pr{624,238,1026,296}; fill(dc,pr,PANEL2,9);
+    text(dc,widen(presets()[selectedPreset].name),646,254,fTitle,ACCENT);
+    text(dc,L"▼",986,257,fBody,MUTED);
+    text(dc,widen(presets()[selectedPreset].desc),624,315,fSmall,MUTED);
+    // Fixed processing profile
+    RECT stats{32,388,590,510}; fill(dc,stats,PANEL);
+    text(dc,L"PROCESSING CHAIN",52,400,fSmall,MUTED);
+    text(dc,L"EQ  /  COMPRESSOR  /  SATURATION",52,430,fBody,WHITE);
+    text(dc,L"STEREO IMAGE  /  LUFS NORMALIZATION",52,458,fBody,WHITE);
+    text(dc,L"TRUE PEAK LIMITER  -1 dBFS  /  24-BIT",52,486,fSmall,ACCENT);
+    // Action card
+    RECT action{604,388,1046,510}; fill(dc,PANEL);
+    text(dc,L"READY WHEN YOU ARE",624,400,fSmall,MUTED);
+    RECT btn=rProcess; fill(dc,btn,busy?RGB(47,76,75):ACCENT,12);
+    centered(dc,busy?L"MASTERIZANDO...":L"INICIAR MASTERIZACAO   →",btn,fButton,RGB(10,25,27));
+    // Status footer
+    RECT footer{32,526,1046,574}; fill(dc,RGB(18,24,34),9);
+    COLORREF dot=failed?RGB(244,104,104):(completed?ACCENT:(busy?RGB(245,190,85):MUTED));
+    HBRUSH db=CreateSolidBrush(dot); HBRUSH ob=(HBRUSH)SelectObject(dc,db); Ellipse(dc,53,545,63,555); SelectObject(dc,ob); DeleteObject(db);
+    std::wstring st; {std::lock_guard<std::mutex> lock(stateMutex); st=statusText;}
+    text(dc,st,76,541,fSmall,WHITE);
+    text(dc,L"RESONANZ MASTER  •  C++17",830,541,fSmall,MUTED);
+    RECT wave{48,116,1020,151}; drawWave(dc,wave);
+    // redraw hero text over subtle waveform
+    text(dc,L"Masterizacao com precisao. Som com identidade.",68,124,fBody,WHITE);
+    EndPaint(hwnd,&ps);
+}
+void chooseInput() {
+    wchar_t file[MAX_PATH]={}; OPENFILENAMEW ofn{}; ofn.lStructSize=sizeof(ofn); ofn.hwndOwner=gWnd; ofn.lpstrFilter=L"Arquivos WAV (*.wav)\0*.wav\0Todos os arquivos\0*.*\0"; ofn.lpstrFile=file; ofn.nMaxFile=MAX_PATH; ofn.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST; ofn.lpstrTitle=L"Selecionar arquivo para masterizacao";
+    if(GetOpenFileNameW(&ofn)){ inputPath=file; outputPath.clear(); setStatus(L"Arquivo carregado. Escolha um preset e inicie."); }
+}
+void chooseOutput() {
+    if(inputPath.empty()){MessageBoxW(gWnd,L"Selecione primeiro um arquivo WAV de entrada.",L"Resonanz Master",MB_ICONINFORMATION);return;}
+    wchar_t file[MAX_PATH]={}; fs::path p(inputPath); std::wstring suggested=(p.parent_path()/(p.stem().wstring()+L" - Resonanz Master ("+widen(presets()[selectedPreset].name)+L").wav")).wstring(); wcsncpy_s(file,suggested.c_str(),_TRUNCATE);
+    OPENFILENAMEW ofn{}; ofn.lStructSize=sizeof(ofn); ofn.hwndOwner=gWnd; ofn.lpstrFilter=L"WAV 24-bit (*.wav)\0*.wav\0"; ofn.lpstrFile=file; ofn.nMaxFile=MAX_PATH; ofn.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST; ofn.lpstrDefExt=L"wav"; ofn.lpstrTitle=L"Salvar arquivo masterizado";
+    if(GetSaveFileNameW(&ofn)){outputPath=file;setStatus(L"Destino de saida definido.");}
+}
+void startMaster() {
+    if(busy)return;
+    if(inputPath.empty()){MessageBoxW(gWnd,L"Selecione um arquivo WAV antes de iniciar.",L"Resonanz Master",MB_ICONINFORMATION);return;}
+    if(outputPath.empty()){fs::path p(inputPath);outputPath=(p.parent_path()/(p.stem().wstring()+L" - Resonanz Master ("+widen(presets()[selectedPreset].name)+L").wav")).wstring();}
+    const std::string in=narrow(inputPath),out=narrow(outputPath); const Preset preset=presets()[selectedPreset];
+    busy=true; completed=false; failed=false; setStatus(L"Analisando audio e aplicando a cadeia de masterizacao..."); InvalidateRect(gWnd,nullptr,FALSE);
+    std::thread([in,out,preset](){
+        try { Audio a=wav::load(in); if(a.frames()==0) throw std::runtime_error("O arquivo WAV esta vazio."); master(a,preset); wav::save(out,a); setStatus(L"Concluido! Arquivo masterizado salvo com sucesso.",true,false); }
+        catch(const std::exception& e){setStatus(L"Falha: "+widen(e.what()),false,true);}
+        busy=false; if(gWnd) PostMessageW(gWnd,WM_MASTER_DONE,0,0);
+    }).detach();
+}
+LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
+    switch(msg){
+    case WM_PAINT: paint(hwnd); return 0;
+    case WM_ERASEBKGND:return 1;
+    case WM_LBUTTONUP:{int x=GET_X_LPARAM(lp),y=GET_Y_LPARAM(lp);
+        if(y>=184&&y<=242&&x>=48&&x<=570)chooseInput();
+        else if(y>=286&&y<=344&&x>=48&&x<=570)chooseOutput();
+        else if(y>=238&&y<=296&&x>=624&&x<=1026){HMENU menu=CreatePopupMenu();for(int i=0;i<(int)presets().size();++i)AppendMenuW(menu,MF_STRING|(i==selectedPreset?MF_CHECKED:0),100+i,widen(presets()[i].name).c_str());POINT pt{x,y};ClientToScreen(hwnd,&pt);int cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_LEFTALIGN,pt.x,pt.y,0,hwnd,nullptr);DestroyMenu(menu);if(cmd>=100&&cmd<108){selectedPreset=cmd-100;outputPath.clear();setStatus(L"Preset "+widen(presets()[selectedPreset].name)+L" selecionado.");}}
+        else if(x>=604&&x<=1046&&y>=430&&y<=494)startMaster(); return 0;}
+    case WM_MASTER_DONE:{InvalidateRect(hwnd,nullptr,FALSE); bool ok=false,err=false; std::wstring detail; {std::lock_guard<std::mutex> lock(stateMutex);ok=completed;err=failed;detail=statusText;} if(ok){std::wstring msg=L"Masterizacao concluida!\n\nArquivo salvo em:\n"+outputPath;MessageBoxW(hwnd,msg.c_str(),L"Resonanz Master",MB_ICONINFORMATION);}else if(err){MessageBoxW(hwnd,detail.c_str(),L"Erro na masterizacao",MB_ICONERROR);}return 0;}
+    case WM_CLOSE: if(busy.load()){MessageBoxW(hwnd,L"A masterizacao ainda esta em andamento. Aguarde a conclusao antes de fechar.",L"Resonanz Master",MB_ICONINFORMATION);return 0;} break;
+    case WM_DESTROY:PostQuitMessage(0);return 0;
+    }return DefWindowProcW(hwnd,msg,wp,lp);
+}
 }
 
-int main(int argc, char** argv) {
-    std::cout << "=== Resonanz Master - Masterizacao Automatica ===\n\n";
-    std::string in, out, presetName;
-    for (int i = 1; i < argc; ++i) {
-        std::string s = argv[i];
-        if ((s == "--preset" || s == "-p") && i + 1 < argc) presetName = argv[++i];
-        else if (s == "-h" || s == "--help") { usage(); return 0; }
-        else if (in.empty()) in = s; else out = s;
-    }
-    bool interactive = false;
-    if (in.empty()) {
-        interactive = true;
-        std::cout << "Arraste o arquivo WAV aqui e pressione Enter: ";
-        std::getline(std::cin, in);
-        in.erase(std::remove(in.begin(), in.end(), '"'), in.end());
-    }
-    const Preset* chosen = nullptr;
-    if (!presetName.empty()) {
-        for (auto& p : presets()) if (lower(p.name) == lower(presetName)) chosen = &p;
-        if (!chosen) { std::cerr << "Preset desconhecido: " << presetName << "\n"; usage(); return 1; }
-    } else {
-        usage();
-        std::cout << "\nEscolha o preset (1-8) [1]: ";
-        std::string l; std::getline(std::cin, l);
-        int idx = 1; try { if (!l.empty()) idx = std::stoi(l); } catch (...) {}
-        chosen = &presets()[std::clamp(idx, 1, 8) - 1];
-        interactive = true;
-    }
-    if (out.empty()) {
-        fs::path p(in);
-        out = (p.parent_path() / (p.stem().string() + " - Resonanz Master (" + chosen->name + ").wav")).string();
-    }
-    int rc = 0;
-    try {
-        std::cout << "\nCarregando: " << in << "\n";
-        Audio a = wav::load(in);
-        std::cout << "  " << a.sampleRate << " Hz, " << a.channels << " canal(is), " << a.frames() / (double)a.sampleRate << " s\n";
-        std::cout << "Masterizando com preset '" << chosen->name << "'...\n";
-        master(a, *chosen);
-        wav::save(out, a);
-        std::cout << "\nPronto! Arquivo salvo: " << out << "\n";
-    } catch (std::exception& e) { std::cerr << "Erro: " << e.what() << "\n"; rc = 1; }
-    if (interactive) { std::cout << "\nPressione Enter para sair..."; std::string t; std::getline(std::cin, t); }
-    return rc;
+int WINAPI wWinMain(HINSTANCE instance,HINSTANCE, PWSTR,int show){
+    fTitle=CreateFontW(29,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_SWISS,L"Segoe UI");
+    fBody=CreateFontW(16,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_SWISS,L"Segoe UI");
+    fSmall=CreateFontW(11,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_SWISS,L"Segoe UI");
+    fButton=CreateFontW(15,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_SWISS,L"Segoe UI");
+    WNDCLASSW wc{};wc.lpfnWndProc=WndProc;wc.hInstance=instance;wc.lpszClassName=L"ResonanzMasterWindow";wc.hCursor=LoadCursor(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);RegisterClassW(&wc);
+    gWnd=CreateWindowExW(0,wc.lpszClassName,L"Resonanz Master | Audio Mastering Suite",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,CW_USEDEFAULT,CW_USEDEFAULT,1094,640,nullptr,nullptr,instance,nullptr);
+    if(!gWnd)return 1;ShowWindow(gWnd,show);UpdateWindow(gWnd);MSG msg{};while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}return (int)msg.wParam;
 }

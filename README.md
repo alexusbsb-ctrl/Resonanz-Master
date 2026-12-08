@@ -1,7 +1,12 @@
 # Resonanz Master
 
-Masterizador de áudio automático standalone para Windows (C++17, sem dependências).
-Recebe um WAV, masteriza e devolve um WAV 24-bit masterizado.
+Masterizador de áudio standalone para Windows (C++17), agora com interface gráfica nativa, moderna e sem dependências externas. Recebe arquivos WAV e exporta a masterização em WAV PCM 24-bit.
+
+## Interface gráfica
+- Seleção do WAV de entrada e do destino do arquivo final.
+- Escolha entre os oito presets originais.
+- Processamento em segundo plano para manter a interface responsiva.
+- Indicadores de estado e confirmação ao concluir.
 
 ## Presets
 1. **Universal** – Dinâmica natural e equilíbrio tonal
@@ -13,29 +18,17 @@ Recebe um WAV, masteriza e devolve um WAV 24-bit masterizado.
 7. **Cinematic** – Saturação intensa e distorção harmônica
 8. **Punch** – Graves dinâmicos combinados com agudos reforçados
 
-## Uso
-- **Arrastar e soltar:** arraste um `.wav` sobre `ResonanzMaster.exe` e escolha o preset (1–8).
-- **Linha de comando:**
-  ```
-  ResonanzMaster.exe musica.wav --preset Fire
-  ResonanzMaster.exe musica.wav saida.wav -p Spatial
-  ```
-Saída padrão: `musica - Resonanz Master (Fire).wav` na mesma pasta.
+## Cadeia de masterização
+A cadeia DSP e os valores dos presets foram preservados: filtro passa-altas 25 Hz → ganho de entrada → EQ 4 bandas → expansor (Clarity/Punch) → compressor com joelho suave → saturação → reverb (Spatial/Cinematic) → largura estéreo M/S (graves mono) → normalização por loudness (ITU-R BS.1770) → limitador lookahead a -1 dBFS → dither TPDF 24-bit.
 
-Entrada: WAV PCM 16/24/32-bit ou float 32-bit, mono ou estéreo, qualquer taxa.
-
-## Cadeia de processamento
-Filtro passa-altas 25 Hz → ganho de entrada → EQ 4 bandas → expansor (Clarity/Punch) →
-compressor com joelho suave → saturação → reverb (Spatial/Cinematic) → largura estéreo M/S
-(graves mono) → normalização por loudness (ITU-R BS.1770) → limitador lookahead a -1 dBFS → dither TPDF 24-bit.
+**A interface gráfica não altera os parâmetros nem a ordem do processamento de áudio.**
 
 ## Compilar no GitHub
-Envie este repositório ao GitHub. O workflow `.github/workflows/build-windows.yml` compila
-no Windows (MSVC x64) a cada push; baixe o `.exe` em **Actions → Build Windows → Artifacts**.
-Criando uma tag `v1.0.0`, o `.exe` é anexado automaticamente a uma Release.
+Envie este repositório ao GitHub. O workflow `.github/workflows/build-windows.yml` compila no Windows (MSVC x64) a cada push. Baixe `ResonanzMaster.exe` em **Actions → Build Windows → Artifacts**. Criando uma tag `v1.0.0`, o executável é anexado automaticamente a uma Release.
 
 ## Compilar localmente (Windows)
-```
+```powershell
 cmake -S . -B build -A x64
 cmake --build build --config Release
 ```
+O executável estará em `build/Release/ResonanzMaster.exe`.
