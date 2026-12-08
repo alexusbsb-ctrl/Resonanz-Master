@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(ResonanzMaster VERSION 1.0.0 LANGUAGES CXX)
+# JUCE and its dependencies may enable both C and C++ compiler checks.
+# Enable both languages so CMake initializes all compile rules correctly.
+project(ResonanzMaster VERSION 1.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -29,8 +31,6 @@ juce_add_plugin(ResonanzMaster
     VST3_CATEGORIES Fx Mastering
 )
 
-# Generate the JUCE umbrella header in the build directory.
-# This ensures <JuceHeader.h> exists and is on the target include path.
 juce_generate_juce_header(ResonanzMaster)
 
 target_sources(ResonanzMaster
