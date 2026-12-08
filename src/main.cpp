@@ -164,7 +164,10 @@ LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     case WM_LBUTTONUP:{int x=GET_X_LPARAM(lp),y=GET_Y_LPARAM(lp);
         if(y>=184&&y<=242&&x>=48&&x<=570)chooseInput();
         else if(y>=286&&y<=344&&x>=48&&x<=570)chooseOutput();
-        else if(y>=238&&y<=296&&x>=624&&x<=1026){HMENU menu=CreatePopupMenu();for(int i=0;i<(int)presets().size();++i)AppendMenuW(menu,MF_STRING|(i==selectedPreset?MF_CHECKED:0),100+i,widen(presets()[i].name).c_str());POINT pt{x,y};ClientToScreen(hwnd,&pt);int cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_LEFTALIGN,pt.x,pt.y,0,hwnd,nullptr);DestroyMenu(menu);if(cmd>=100&&cmd<108){selectedPreset=cmd-100;outputPath.clear();setStatus(L"Preset "+widen(presets()[selectedPreset].name)+L" selecionado.");}}
+        else if(y>=238&&y<=296&&x>=624&&x<=1026){HMENU menu=CreatePopupMenu();for(int i=0;i<(int)presets().size();++i){
+            std::wstring item=widen(presets()[i].name)+L"  -  "+widen(presets()[i].desc);
+            AppendMenuW(menu,MF_STRING|(i==selectedPreset?MF_CHECKED:0),100+i,item.c_str());
+        }POINT pt{x,y};ClientToScreen(hwnd,&pt);int cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_LEFTALIGN,pt.x,pt.y,0,hwnd,nullptr);DestroyMenu(menu);if(cmd>=100&&cmd<100+(int)presets().size()){selectedPreset=cmd-100;outputPath.clear();setStatus(L"Preset "+widen(presets()[selectedPreset].name)+L" selecionado.");}}
         else if(x>=604&&x<=1046&&y>=430&&y<=494)startMaster(); return 0;}
     case WM_MASTER_DONE:{InvalidateRect(hwnd,nullptr,FALSE); bool ok=false,err=false; std::wstring detail; {std::lock_guard<std::mutex> lock(stateMutex);ok=completed;err=failed;detail=statusText;} if(ok){std::wstring msg=L"Masterizacao concluida!\n\nArquivo salvo em:\n"+outputPath;MessageBoxW(hwnd,msg.c_str(),L"Resonanz Master",MB_ICONINFORMATION);}else if(err){MessageBoxW(hwnd,detail.c_str(),L"Erro na masterizacao",MB_ICONERROR);}return 0;}
     case WM_CLOSE: if(busy.load()){MessageBoxW(hwnd,L"A masterizacao ainda esta em andamento. Aguarde a conclusao antes de fechar.",L"Resonanz Master",MB_ICONINFORMATION);return 0;} break;
@@ -179,6 +182,9 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE, PWSTR,int show){
     fSmall=CreateFontW(11,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_SWISS,L"Segoe UI");
     fButton=CreateFontW(15,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_SWISS,L"Segoe UI");
     WNDCLASSW wc{};wc.lpfnWndProc=WndProc;wc.hInstance=instance;wc.lpszClassName=L"ResonanzMasterWindow";wc.hCursor=LoadCursor(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);RegisterClassW(&wc);
-    gWnd=CreateWindowExW(0,wc.lpszClassName,L"Resonanz Master | Audio Mastering Suite",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,CW_USEDEFAULT,CW_USEDEFAULT,1094,640,nullptr,nullptr,instance,nullptr);
+    const int windowW=1094, windowH=640;
+    const int screenW=GetSystemMetrics(SM_CXSCREEN), screenH=GetSystemMetrics(SM_CYSCREEN);
+    const int posX=std::max(0,(screenW-windowW)/2), posY=std::max(0,(screenH-windowH)/2);
+    gWnd=CreateWindowExW(0,wc.lpszClassName,L"Resonanz Master | Audio Mastering Suite",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,posX,posY,windowW,windowH,nullptr,nullptr,instance,nullptr);
     if(!gWnd)return 1;ShowWindow(gWnd,show);UpdateWindow(gWnd);MSG msg{};while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}return (int)msg.wParam;
 }
