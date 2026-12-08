@@ -8,14 +8,12 @@ on:
 jobs:
   build:
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # Initialize the Visual C++ x64 compiler environment explicitly.
-      # Ninja then builds with MSVC without relying on CMake's VS generator discovery.
       - name: Set up MSVC
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -26,6 +24,15 @@ jobs:
 
       - name: Build VST3
         run: cmake --build build --config Release --parallel
+
+      - name: Verify VST3 output
+        shell: pwsh
+        run: |
+          $plugin = "build/ResonanzMaster_artefacts/Release/VST3"
+          if (-not (Test-Path $plugin)) {
+            throw "VST3 output directory was not created: $plugin"
+          }
+          Get-ChildItem $plugin -Recurse
 
       - name: Upload VST3
         uses: actions/upload-artifact@v4
