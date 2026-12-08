@@ -119,12 +119,12 @@ void paint(HWND hwnd) {
     text(dc,L"STEREO IMAGE  /  LUFS NORMALIZATION",52,458,fBody,WHITE);
     text(dc,L"TRUE PEAK LIMITER  -1 dBFS  /  24-BIT",52,486,fSmall,ACCENT);
     // Action card
-    RECT action{604,388,1046,510}; fill(dc,PANEL);
+    RECT action{604,388,1046,510}; fill(dc,action,PANEL);
     text(dc,L"READY WHEN YOU ARE",624,400,fSmall,MUTED);
     RECT btn=rProcess; fill(dc,btn,busy?RGB(47,76,75):ACCENT,12);
     centered(dc,busy?L"MASTERIZANDO...":L"INICIAR MASTERIZACAO   →",btn,fButton,RGB(10,25,27));
     // Status footer
-    RECT footer{32,526,1046,574}; fill(dc,RGB(18,24,34),9);
+    RECT footer{32,526,1046,574}; fill(dc,footer,RGB(18,24,34),9);
     COLORREF dot=failed?RGB(244,104,104):(completed?ACCENT:(busy?RGB(245,190,85):MUTED));
     HBRUSH db=CreateSolidBrush(dot); HBRUSH ob=(HBRUSH)SelectObject(dc,db); Ellipse(dc,53,545,63,555); SelectObject(dc,ob); DeleteObject(db);
     std::wstring st; {std::lock_guard<std::mutex> lock(stateMutex); st=statusText;}
