@@ -1,19 +1,35 @@
 name: Build Windows VST3
+
 on:
   push:
   pull_request:
   workflow_dispatch:
+
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: windows-2022
+    timeout-minutes: 45
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Configure
-        run: cmake -B build -G "Visual Studio 17 2022" -A x64
-      - name: Build
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Initialize the Visual C++ x64 compiler environment explicitly.
+      # Ninja then builds with MSVC without relying on CMake's VS generator discovery.
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure CMake
+        run: cmake -S . -B build -G "Ninja Multi-Config"
+
+      - name: Build VST3
         run: cmake --build build --config Release --parallel
+
       - name: Upload VST3
         uses: actions/upload-artifact@v4
         with:
           name: ResonanzMaster-VST3-Windows-x64
           path: build/ResonanzMaster_artefacts/Release/VST3/
+          if-no-files-found: error
