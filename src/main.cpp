@@ -28,8 +28,26 @@ static void master(Audio& a, const Preset& p) {
     applyFilter(a, Biquad::make(Biquad::Peak, sr, 400, p.lowMidPeak, 0.9));
     applyFilter(a, Biquad::make(Biquad::Peak, sr, 3000, p.presence, 0.8));
     applyFilter(a, Biquad::make(Biquad::HighShelf, sr, 12000, p.air));
+    // Correcao tonal especifica dos dois presets, antes da dinamica.
+    if (p.name == "Fire") {
+        // Corpo nos graves medios e leve densidade harmonica para um resultado mais quente.
+        applyFilter(a, Biquad::make(Biquad::Peak, sr, 185, 1.1, 0.85));
+        applyFilter(a, Biquad::make(Biquad::Peak, sr, 520, 0.45, 1.0));
+    }
     if (p.expand > 0) upwardExpand(a, p.expand);
     compress(a, p.compThresh, p.compRatio, p.compAtt, p.compRel);
+    if (p.name == "Tape") {
+        // Inspiracao no bus compressor VCA de consoles SSL: ataque moderado,
+        // release musical e compressao de cola, sem copiar um circuito especifico.
+        compress(a, -16.5, 2.0, 10.0, 120.0, 4.0, 0.0);
+        // Segundo estagio sutil de saturacao assimetrica para textura de fita/console.
+        saturate(a, 1.65, 0.12, 0.035);
+        applyFilter(a, Biquad::make(Biquad::Peak, sr, 220, 0.35, 0.8));
+    }
+    if (p.name == "Fire") {
+        // Saturacao suave adiciona calor sem transformar o preset em distorcao.
+        saturate(a, 1.55, 0.10, 0.025);
+    }
     if (p.satMix > 0) saturate(a, p.satDrive, p.satMix, p.satAsym);
     if (p.reverbMix > 0) reverb(a, p.reverbMix);
     stereoWidth(a, p.width);
@@ -79,6 +97,10 @@ void centered(HDC dc,const std::wstring& s,RECT r,HFONT font,COLORREF color) {
     SetBkMode(dc,TRANSPARENT); SetTextColor(dc,color); auto old=SelectObject(dc,font);
     DrawTextW(dc,s.c_str(),-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS); SelectObject(dc,old);
 }
+RECT presetTagRect(int index) {
+    const int left = 624, top = 238, width = 92, height = 38, gap = 9;
+    return RECT{left + index * (width + gap), top, left + index * (width + gap) + width, top + height};
+}
 void drawWave(HDC dc, RECT r) {
     HPEN p=CreatePen(PS_SOLID,1,RGB(39,91,91)); auto old=SelectObject(dc,p);
     int mid=(r.top+r.bottom)/2, w=r.right-r.left;
@@ -108,10 +130,15 @@ void paint(HWND hwnd) {
     // Preset card
     RECT c3{604,166,1046,374}; fill(dc,c3,PANEL); text(dc,L"03  /  CHARACTER",624,174,fSmall,MUTED);
     text(dc,L"Preset de masterizacao",624,204,fBody,WHITE);
-    RECT pr{624,238,1026,296}; fill(dc,pr,PANEL2,9);
-    text(dc,widen(presets()[selectedPreset].name),646,254,fTitle,ACCENT);
-    text(dc,L"▼",986,257,fBody,MUTED);
-    text(dc,widen(presets()[selectedPreset].desc),624,315,fSmall,MUTED);
+    // Presets em tags clicaveis, sempre visiveis (sem menu suspenso).
+    for (int i = 0; i < (int)presets().size(); ++i) {
+        RECT tag = presetTagRect(i);
+        COLORREF tagBg = (i == selectedPreset) ? RGB(29, 76, 67) : PANEL2;
+        COLORREF tagFg = (i == selectedPreset) ? ACCENT : WHITE;
+        fill(dc, tag, tagBg, 10);
+        centered(dc, widen(presets()[i].name), tag, fBody, tagFg);
+    }
+    text(dc,widen(presets()[selectedPreset].desc),624,292,fSmall,MUTED);
     // Fixed processing profile
     RECT stats{32,388,590,510}; fill(dc,stats,PANEL);
     text(dc,L"PROCESSING CHAIN",52,400,fSmall,MUTED);
@@ -164,10 +191,15 @@ LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     case WM_LBUTTONUP:{int x=GET_X_LPARAM(lp),y=GET_Y_LPARAM(lp);
         if(y>=184&&y<=242&&x>=48&&x<=570)chooseInput();
         else if(y>=286&&y<=344&&x>=48&&x<=570)chooseOutput();
-        else if(y>=238&&y<=296&&x>=624&&x<=1026){HMENU menu=CreatePopupMenu();for(int i=0;i<(int)presets().size();++i){
-            std::wstring item=widen(presets()[i].name)+L"  -  "+widen(presets()[i].desc);
-            AppendMenuW(menu,MF_STRING|(i==selectedPreset?MF_CHECKED:0),100+i,item.c_str());
-        }POINT pt{x,y};ClientToScreen(hwnd,&pt);int cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_LEFTALIGN,pt.x,pt.y,0,hwnd,nullptr);DestroyMenu(menu);if(cmd>=100&&cmd<100+(int)presets().size()){selectedPreset=cmd-100;outputPath.clear();setStatus(L"Preset "+widen(presets()[selectedPreset].name)+L" selecionado.");}}
+        else if(y>=238&&y<=276&&x>=624&&x<=1026){
+            for(int i=0;i<(int)presets().size();++i){RECT tag=presetTagRect(i);
+                if(x>=tag.left&&x<=tag.right&&y>=tag.top&&y<=tag.bottom){
+                    selectedPreset=i; outputPath.clear();
+                    setStatus(L"Preset "+widen(presets()[selectedPreset].name)+L" selecionado.");
+                    InvalidateRect(hwnd,nullptr,FALSE); break;
+                }
+            }
+        }
         else if(x>=604&&x<=1046&&y>=430&&y<=494)startMaster(); return 0;}
     case WM_MASTER_DONE:{InvalidateRect(hwnd,nullptr,FALSE); bool ok=false,err=false; std::wstring detail; {std::lock_guard<std::mutex> lock(stateMutex);ok=completed;err=failed;detail=statusText;} if(ok){std::wstring msg=L"Masterizacao concluida!\n\nArquivo salvo em:\n"+outputPath;MessageBoxW(hwnd,msg.c_str(),L"Resonanz Master",MB_ICONINFORMATION);}else if(err){MessageBoxW(hwnd,detail.c_str(),L"Erro na masterizacao",MB_ICONERROR);}return 0;}
     case WM_CLOSE: if(busy.load()){MessageBoxW(hwnd,L"A masterizacao ainda esta em andamento. Aguarde a conclusao antes de fechar.",L"Resonanz Master",MB_ICONINFORMATION);return 0;} break;
