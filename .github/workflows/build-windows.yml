@@ -14,13 +14,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up MSVC
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
-
+      # The VS 2022 image includes the MSVC C/C++ workload and CMake integration.
+      # Use the Visual Studio generator directly; do not mix it with Ninja/MSVC env setup.
       - name: Configure CMake
-        run: cmake -S . -B build -G "Ninja Multi-Config"
+        shell: pwsh
+        run: |
+          if (Test-Path build) { Remove-Item build -Recurse -Force }
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 
       - name: Build VST3
         run: cmake --build build --config Release --parallel
